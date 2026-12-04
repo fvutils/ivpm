@@ -451,6 +451,14 @@ class PackageGhRls(PackageHttp):
                 names = [a.get("name") or os.path.basename(a.get("browser_download_url", "")) for a in assets]
                 raise Exception(f"No assets matching basename '{self.file}' found in release. Available assets: {', '.join(names)}")
             assets = filtered
+            # An explicit `file:` that names exactly one asset is the answer,
+            # whatever the name looks like. Platform-neutral data assets
+            # (openroad-bin's openroad-pdk-sky130.tar.gz) carry no OS/arch
+            # tag, so the binary heuristics below would otherwise fall back
+            # to the release's *source* archive and silently install the
+            # recipe repository instead of the asset.
+            if len(assets) == 1 and not self.source and "browser_download_url" in assets[0]:
+                return assets[0]["browser_download_url"], None
 
         # If source=true, skip binary detection and go straight to source
         has_binaries = self._has_binary_assets(assets) if not self.source else False

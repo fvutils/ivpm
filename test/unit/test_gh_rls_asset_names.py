@@ -140,3 +140,46 @@ class TestEdapackAssetSelection(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestExplicitFileSelectsDataAsset(unittest.TestCase):
+    """`file:` naming one platform-neutral asset must pick it, not the
+    release's source archive (openroad-bin ships PDK tarballs this way)."""
+
+    RLS = {
+        "tag_name": "26Q4-2219",
+        "tarball_url": "https://example.com/src.tar.gz",
+        "zipball_url": "https://example.com/src.zip",
+        "assets": _assets(
+            "openroad-manifest.json",
+            "openroad-manylinux_2_28_x86_64-26Q4-2219.tar.gz",
+            "openroad-pdk-nangate45.tar.gz",
+            "openroad-pdk-sky130.tar.gz",
+            "openroad-pdk-sky130.tar.gz.sha256",
+        ),
+    }
+
+    def test_data_asset_by_name(self):
+        pkg = PackageGhRls("openroad-pdk-sky130")
+        pkg.file = "openroad-pdk-sky130.tar.gz"
+        url, ext = pkg._select_asset_from_release(self.RLS)
+        self.assertTrue(url.endswith("/openroad-pdk-sky130.tar.gz"), url)
+        self.assertIsNone(ext)
+
+    def test_data_asset_by_glob(self):
+        pkg = PackageGhRls("openroad-pdk-nangate45")
+        pkg.file = "openroad-pdk-nangate45*"
+        url, _ = pkg._select_asset_from_release(self.RLS)
+        self.assertTrue(url.endswith("/openroad-pdk-nangate45.tar.gz"), url)
+
+    def test_source_true_still_wins(self):
+        pkg = PackageGhRls("openroad-pdk-sky130")
+        pkg.file = "openroad-pdk-sky130.tar.gz"
+        pkg.source = True
+        url, ext = pkg._select_asset_from_release(self.RLS)
+        self.assertEqual(url, "https://example.com/src.tar.gz")
+        self.assertEqual(ext, ".tar.gz")
+
+    def test_no_file_still_uses_platform_heuristics(self):
+        pkg = PackageGhRls("openroad-bin")
+        self.assertTrue(pkg._has_binary_assets(self.RLS["assets"]))
