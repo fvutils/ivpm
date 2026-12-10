@@ -41,6 +41,7 @@ class CmdUpdate(object):
             refresh_all=getattr(args, "refresh_all", False),
             force=getattr(args, "force", False),
             cli_overrides=cli_overrides,
+            cli_unset=list(getattr(args, "undefines", None) or []),
             from_manifest=getattr(args, "from_manifest", None),
             deps_dir_override=getattr(args, "deps_dir_override", None),
             timing=getattr(args, "timing", False))

@@ -117,7 +117,8 @@ Command Line (``-D``)
 ---------------------
 
 The ``-D`` flag is available on ``ivpm update`` and ``ivpm clone``.
-It can be repeated:
+It can be repeated (and so can ``-U NAME`` on ``ivpm update``, which drops
+a saved value; see `Persistence`_):
 
 .. code-block:: bash
 
@@ -140,15 +141,33 @@ IVPM checks ``IVPM_VAR_<NAME>`` (uppercased) when a variable has no
 Persistence
 -----------
 
-Resolved variable values are saved in ``<deps-dir>/ivpm.json`` after
-each ``ivpm update``.  On subsequent runs without ``-D``, the saved
-values are used instead of the defaults.
+Resolved variable values are saved in ``<deps-dir>/ivpm.json`` (and in
+``package-lock.json``) after each ``ivpm update``, in the workspace's own
+deps-dir -- including one set with ``deps-dir:`` or ``--deps-dir``.  On
+subsequent runs without ``-D``, the saved values are used instead of the
+defaults.  Changing a value never needs ``--force``: it reaches the packages
+like an edit to ``ivpm.yaml`` would, and a package holding local work is
+protected by the usual refresh check.
 
 .. code-block:: bash
 
    ivpm update -Dbranch=develop  # saves branch=develop
    ivpm update                   # still uses branch=develop
    ivpm update -Dbranch=main     # switches back
+   ivpm update -Ubranch          # forget the saved value: follow ivpm.yaml
+
+A saved value that only came from the ``vars:`` default follows the
+default: when ``ivpm.yaml`` changes it, the next update uses the new
+default and says so.  A value set with ``-D`` or ``IVPM_VAR_*`` stays until
+you change it, or drop it with ``-U NAME``.  (A workspace last updated by an
+older IVPM keeps its saved values until then, since it did not record the
+defaults they came from.)
+
+``ivpm update`` also reports what it reused:
+
+.. code-block:: text
+
+   note: Using settings recorded in import/ivpm.json: dep-set default; branch=develop. ...
 
 *Derived* variables are the exception: platform builtins and ``match``
 results are never saved, because they describe the machine rather than a
@@ -161,7 +180,8 @@ From highest to lowest:
 
 1. ``-D`` command line
 2. ``IVPM_VAR_<NAME>`` environment variable
-3. Persisted value from ``ivpm.json``
+3. Persisted value from ``ivpm.json`` (unless it only came from a default
+   that ``ivpm.yaml`` has since changed, or was dropped with ``-U``)
 4. Default from ``vars:`` block
 
 

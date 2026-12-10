@@ -1,3 +1,36 @@
+# 2.45.0
+- **Fixed: variables set with `-D` were lost in a workspace with a custom
+  deps-dir.** When `ivpm.yaml` set `deps-dir:` to something other than
+  `packages`, saved variables were looked up in `packages/ivpm.json` before
+  the manifest was read, so they were never found. A bare `ivpm update`
+  (including the one the githooks workspace-sync builtin runs) reset every
+  `-D` variable to its default and then saved the default. `ivpm build`
+  built against the defaults, and `--from` replays lost their `-D` values.
+  IVPM now finds the existing workspace (by its ivpm `package-lock.json`)
+  before reading the manifest, so a `deps-dir:` or `--deps-dir` workspace
+  reads its own saved settings.
+- **New: `ivpm update -U NAME`** drops a saved variable value, so the
+  variable follows `IVPM_VAR_<NAME>` or the `ivpm.yaml` default again.
+  Repeatable. Using `-D` and `-U` on the same name is an error.
+- **Changed: a saved value that came only from a `vars:` default follows the
+  default.** When `ivpm.yaml` changes a default, the next update uses the new
+  one and prints a note. A value set with `-D` or `IVPM_VAR_*` stays until
+  it is changed or dropped with `-U`. A workspace last updated by an older
+  IVPM keeps its saved values until its next update records their defaults.
+- Changing a variable never needs `--force`. The new value is applied like
+  an edit to `ivpm.yaml`, and the usual refresh check protects packages
+  with local work. Switching the dep-set still needs `--force`. If
+  `default-dep-set` changes in `ivpm.yaml`, the workspace keeps its saved
+  dep-set and warns, giving the command that switches.
+- `ivpm update` prints a note when it reuses saved settings, listing the
+  dep-set and the variables that differ from their defaults.
+- A `--deps-dir` choice is saved. A later bare `ivpm update`, `status`,
+  `sync` or `destroy` finds that workspace even when `ivpm.yaml` names
+  another deps-dir.
+- Saved settings are also copied under `settings` in `package-lock.json`,
+  which is used when `ivpm.json` is missing or unreadable. `ivpm.json`
+  gains `var-defaults`, `default-dep-set` and `deps-dir-origin`.
+
 # 2.43.0
 - **New: project hooks (`hooks:`).** A project's `ivpm.yaml` can now run
   Python code once `ivpm update` finishes, for example to generate the root
