@@ -243,12 +243,13 @@ class TestDepSetFromLock(TestBase):
 def _capture_notes(fn):
     notes = []
     import ivpm.project_ops as po
-    orig = po.note
-    po.note = lambda m: notes.append(m)
+    import ivpm.workspace_settings as ws
+    orig = po.note, ws.note
+    po.note = ws.note = lambda m, loc=None: notes.append(m)
     try:
         fn()
     finally:
-        po.note = orig
+        po.note, ws.note = orig
     return "\n".join(notes)
 
 

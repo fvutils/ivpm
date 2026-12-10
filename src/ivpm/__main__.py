@@ -484,6 +484,10 @@ def get_parser(parser_ext : List = None, options_ext : List = None):
     update_cmd.add_argument("-D", dest="definitions", action="append",
         default=[], metavar="VAR=VALUE",
         help="Set variable VAR to VALUE, overriding the default in vars:")
+    update_cmd.add_argument("-U", dest="undefines", action="append",
+        default=[], metavar="VAR",
+        help="Drop the value recorded for VAR by an earlier update, so it "
+             "follows IVPM_VAR_<VAR> or the ivpm.yaml default again")
     update_cmd.add_argument("-p", "--project-dir", dest="project_dir",
         help="Specifies the project directory to use (default: cwd)")
     update_cmd.add_argument("-d", "--dep-set", dest="dep_set", action="append",

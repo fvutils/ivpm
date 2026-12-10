@@ -185,6 +185,10 @@ class ProjInfo():
         # persisted values outrank defaults, so a derived value written on one
         # machine would beat the match on another. See project_ops.
         self.derived_vars : Set[str] = set()
+        # Each declared variable's manifest default (after match evaluation),
+        # before any -D / env / recorded value is applied. Recorded with the
+        # workspace settings so a later default change can be detected.
+        self.var_defaults : Dict[str, str] = {}
 
     def has_dep_set(self, name):
         return name in self.dep_set_m.keys()
@@ -207,19 +211,24 @@ class ProjInfo():
 
     @staticmethod
     def mkFromProj(proj_dir : str, cli_overrides=None, persisted_vars=None,
-                   is_root : bool = False) -> 'ProjInfo':
+                   is_root : bool = False,
+                   quiet : bool = False) -> 'ProjInfo':
         """Read *proj_dir*'s ivpm.yaml, if present.
 
         *is_root* is True only when *proj_dir* is the project the user is
         operating on; it gates deprecation diagnostics (see
         ``IvpmYamlReader.read``). It defaults to False so the many
         dependency-reading call sites stay quiet without change.
+
+        *quiet* suppresses the "Reading ivpm.yaml" note, for a second parse of
+        the same manifest by the workspace-settings resolver.
         """
         ret : ProjInfo = None
 
         # First, see if this is a new-style project
         if os.path.isfile(os.path.join(proj_dir, "ivpm.yaml")):
-            note("Reading ivpm.yaml from project %s" % proj_dir)
+            if not quiet:
+                note("Reading ivpm.yaml from project %s" % proj_dir)
             path = os.path.join(proj_dir, "ivpm.yaml");
             with open(path, "r") as fp:
                 ret = IvpmYamlReader().read(

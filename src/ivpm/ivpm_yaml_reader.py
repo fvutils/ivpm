@@ -384,9 +384,10 @@ class IvpmYamlReader(object):
 
         # Resolve ${{var}} references before any other processing
         derived_vars = set()
+        var_defaults = {}
         pkg, resolved_vars = resolve_variables(
             pkg, cli_overrides or {}, persisted_vars or {},
-            derived_out=derived_vars)
+            derived_out=derived_vars, defaults_out=var_defaults)
         self._derived_vars = derived_vars
         self._resolved_platform = resolved_vars.get("ivpm_platform")
 
@@ -406,6 +407,7 @@ class IvpmYamlReader(object):
         ret.name = pkg["name"]
         ret.resolved_vars = resolved_vars
         ret.derived_vars = derived_vars
+        ret.var_defaults = var_defaults
         if "description" in pkg.keys():
             ret.description = pkg["description"]
         if "doc" in pkg.keys():

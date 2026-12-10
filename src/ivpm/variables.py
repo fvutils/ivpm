@@ -59,6 +59,7 @@ def resolve_variables(
     cli_overrides: Optional[Dict[str, str]] = None,
     persisted_vars: Optional[Dict[str, str]] = None,
     derived_out: Optional[Set[str]] = None,
+    defaults_out: Optional[Dict[str, str]] = None,
 ) -> Tuple[dict, Dict[str, str]]:
     """Resolve ``${{var}}`` references in *pkg_data* (mutated in place).
 
@@ -79,6 +80,11 @@ def resolve_variables(
     function of the environment (every builtin, plus every ``match``-produced
     variable). The return arity is deliberately unchanged: the two-tuple is
     the documented contract.
+
+    *defaults_out*, when supplied, is filled with each declared variable's
+    default (after ``match`` evaluation), before any override is applied. It
+    is recorded with the workspace settings so a later change of the default
+    can be told apart from a value the user chose.
 
     Raises (via ``fatal()``) on:
     - ``${{name}}`` referencing an undeclared variable.
@@ -138,6 +144,9 @@ def resolve_variables(
         declared[name] = str(val)
 
     # Build final resolved map using four-tier precedence
+    if defaults_out is not None:
+        defaults_out.update(declared)
+
     resolved = _merge_values(declared, cli_overrides, persisted_vars)
     _recompute_platform(resolved, cli_overrides)
 

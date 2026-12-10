@@ -141,6 +141,8 @@ class ProjectOps(object):
                refresh_all : bool = False,
                force : bool = False,
                cli_overrides = None,
+               # -U NAME: drop the recorded value of NAME (follow env/default)
+               cli_unset = None,
                from_manifest : str = None,
                deps_dir_override : str = None,
                default_config : dict = None,
@@ -213,7 +215,8 @@ class ProjectOps(object):
                     deps_dir_override=deps_dir_override,
                     default_config=default_config,
                     merged_proj_info=merged_proj_info,
-                    force=force)
+                    force=force,
+                    cli_unset=cli_unset)
 
             # Merge any clone-provided handler overlay into the effective
             # handler_configs before the handler update-info is built from them
@@ -435,7 +438,8 @@ class ProjectOps(object):
                 write_lock(deps_dir, updater.all_pkgs, handler_contributions,
                            source_manifest=source_manifest,
                            install_record=install_record,
-                           dep_sets=dep_sets)
+                           dep_sets=dep_sets,
+                           settings=getattr(self, "_ws_settings", None))
 
                 # The lock is the record of what the workspace contains, so a
                 # package it no longer names is invisible to status/destroy
@@ -458,11 +462,18 @@ class ProjectOps(object):
                 # persisted derived value would beat the match on a different
                 # machine: resolve on Linux, move the tree to a Mac, and the
                 # stored 'linux' silently wins. Do not "simplify" this away.
-                _derived = getattr(proj_info, "derived_vars", set()) or set()
-                _persist_vars = {k: v for k, v in proj_info.resolved_vars.items()
-                                 if k not in _derived}
-                if _persist_vars:
-                    ivpm_json["vars"] = _persist_vars
+                _ws_settings = getattr(self, "_ws_settings", None)
+                if _ws_settings:
+                    # Values, the defaults they were resolved against and the
+                    # deps-dir origin (see workspace_settings); derived vars
+                    # are already left out there.
+                    ivpm_json.update(_ws_settings)
+                else:
+                    _derived = getattr(proj_info, "derived_vars", set()) or set()
+                    _persist_vars = {k: v for k, v in proj_info.resolved_vars.items()
+                                     if k not in _derived}
+                    if _persist_vars:
+                        ivpm_json["vars"] = _persist_vars
                 state_contributions = pkg_handler.get_state_entries()
                 if state_contributions:
                     ivpm_json["handlers"] = state_contributions
@@ -612,7 +623,15 @@ class ProjectOps(object):
         while True:
             proj_info = ProjInfo.mkFromProj(root)
             if proj_info is not None:
-                return proj_info, os.path.join(root, proj_info.deps_dir)
+                # The workspace may not be where the manifest says (made with
+                # --deps-dir, or the manifest moved it): prefer the existing
+                # one, as update does.
+                from .package_lock import list_ivpm_deps_dirs
+                from .workspace_settings import choose_deps_dir
+                name, _ = choose_deps_dir(
+                    root, None, proj_info.deps_dir,
+                    list_ivpm_deps_dirs(root), quiet=True)
+                return proj_info, os.path.join(root, name)
             deps_dir = find_ivpm_deps_dir(root)
             if deps_dir is not None:
                 return None, deps_dir
@@ -1436,7 +1455,8 @@ class ProjectOps(object):
               default_config : dict = None,
               merged_proj_info = None,
               force : bool = False,
-              announce_recorded : bool = True) -> Tuple['ProjInfo', str, List[str], 'dict']:
+              announce_recorded : bool = True,
+              cli_unset : List[str] = None) -> Tuple['ProjInfo', str, List[str], 'dict']:
         from .proj_info import ProjInfo
 
         # Normalize the requested dep-set(s) to a list (or None for "default").
@@ -1454,9 +1474,10 @@ class ProjectOps(object):
             "the -d/--dep-set command-line option"
             if req_dep_sets is not None else None)
 
-        # The directory used to look up persisted state precedes knowing the
-        # manifest's own deps-dir; honor an explicit --deps-dir, else "packages".
-        _pre_deps_dir_name = deps_dir_override or "packages"
+        from . import workspace_settings as ws
+
+        # Recorded settings: filled in below, written back by update().
+        self._ws_settings = None
 
         source_manifest = None
 
@@ -1482,14 +1503,13 @@ class ProjectOps(object):
                 from_manifest = recorded["from"]
                 if deps_dir_override is None:
                     deps_dir_override = recorded_deps_dir
-                    _pre_deps_dir_name = recorded_deps_dir
                 note("Reproducing workspace from the source manifest recorded "
                      "in package-lock.json (%s)" % from_manifest)
 
+        fetched = None
         if from_manifest is not None:
             # A workspace has exactly one driving manifest — refuse to shadow a
             # local ivpm.yaml (see remote-manifest-design.md "Persistence").
-            from .ivpm_yaml_reader import IvpmYamlReader
             from .remote import fetch_manifest
 
             if os.path.isfile(os.path.join(self.root_dir, "ivpm.yaml")):
@@ -1499,35 +1519,87 @@ class ProjectOps(object):
                           self.root_dir, from_manifest))
 
             fetched = fetch_manifest(from_manifest)
-            try:
+            source_manifest = {"from": fetched.origin}
+
+        try:
+            parse = self._mk_root_parser(fetched, default_config)
+
+            # Read the recorded settings from the existing workspace before
+            # parsing: the manifest's own deps-dir may depend on them, and a
+            # workspace made with --deps-dir is not where the manifest says.
+            settings_dir, candidates = ws.pre_scan(
+                self.root_dir, deps_dir_override)
+            record = (ws.read_record(settings_dir)
+                      if settings_dir is not None else None)
+
+            # When several workspaces exist, this first pass only finds the
+            # manifest's deps-dir; -U is applied by the pass below that has
+            # the record.
+            res = ws.resolve(parse, record, cli_overrides,
+                             cli_unset if settings_dir is not None
+                             or not candidates else None,
+                             req_dep_sets, force)
+            deps_dir_name, dd_origin = ws.choose_deps_dir(
+                self.root_dir, deps_dir_override, res.proj_info.deps_dir,
+                candidates)
+            deps_dir = os.path.join(self.root_dir, deps_dir_name)
+
+            if settings_dir is None or (
+                    os.path.abspath(settings_dir) != os.path.abspath(deps_dir)):
+                # The settings could only be located once the manifest named
+                # its deps-dir (several workspaces were present). Resolve again
+                # with the ones recorded there.
+                record = ws.read_record(deps_dir)
+                if record is not None:
+                    res = ws.resolve(parse, record, cli_overrides, cli_unset,
+                                     req_dep_sets, force)
+                    if (deps_dir_override is None and
+                            os.path.normpath(res.proj_info.deps_dir)
+                            != os.path.normpath(deps_dir_name)):
+                        fatal("The deps-dir declared by ivpm.yaml changes with "
+                              "the settings recorded in %s (%s -> %s). Pass "
+                              "--deps-dir to choose the workspace." % (
+                                  record.path, deps_dir_name,
+                                  res.proj_info.deps_dir))
+        finally:
+            if fetched is not None:
+                fetched.cleanup()
+
+        proj_info = res.proj_info
+        self._ws_settings = dict(res.settings)
+        self._ws_settings["deps-dir-origin"] = dd_origin
+
+        if req_dep_sets is None and res.dep_sets_origin is not None:
+            self._dep_sets_origin = res.dep_sets_origin
+        if announce_recorded:
+            ws.summary_note(record, res)
+
+        return (proj_info, deps_dir, res.dep_sets, source_manifest)
+
+    def _mk_root_parser(self, fetched, default_config):
+        """Return ``parse(cli, persisted, quiet) -> ProjInfo`` for the
+        manifest driving this update: a fetched --from manifest, the local
+        ivpm.yaml, or a clone-provided config. The workspace-settings resolver
+        may call it more than once with different variable inputs."""
+        from .proj_info import ProjInfo
+        from .ivpm_yaml_reader import IvpmYamlReader
+
+        def parse(cli, persisted, quiet):
+            if fetched is not None:
                 with open(fetched.local_path) as fp:
-                    proj_info = IvpmYamlReader().read(
+                    return IvpmYamlReader().read(
                         fp, fetched.local_path,
-                        cli_overrides=cli_overrides,
-                        persisted_vars={},      # external manifest: start clean
+                        cli_overrides=cli,
+                        persisted_vars=persisted,
                         allow_include=not fetched.is_remote,
                         is_root=True)           # drives this update
-            finally:
-                fetched.cleanup()
-            source_manifest = {"from": fetched.origin}
-        else:
-            # Load persisted variables from a previous run
-            persisted_vars = {}
-            _pre_deps_dir = os.path.join(self.root_dir, _pre_deps_dir_name)
-            _pre_ivpm_json_path = os.path.join(_pre_deps_dir, "ivpm.json")
-            if os.path.isfile(_pre_ivpm_json_path):
-                try:
-                    with open(_pre_ivpm_json_path) as _fp:
-                        _pre_ivpm = json.load(_fp)
-                        persisted_vars = _pre_ivpm.get("vars", {})
-                except Exception:
-                    pass
 
             proj_info = ProjInfo.mkFromProj(
                 self.root_dir,
-                cli_overrides=cli_overrides,
-                persisted_vars=persisted_vars,
-                is_root=True)   # the user's own manifest: deprecations apply
+                cli_overrides=cli,
+                persisted_vars=persisted,
+                is_root=True,   # the user's own manifest: deprecations apply
+                quiet=quiet)
 
             # No local ivpm.yaml: drive the update from a clone-provided
             # synthesized ``package:`` mapping. Feeding it through the normal
@@ -1536,98 +1608,35 @@ class ProjectOps(object):
             if proj_info is None and default_config is not None:
                 import io
                 import yaml
-                from .ivpm_yaml_reader import IvpmYamlReader
-                note("No ivpm.yaml found; using clone-provided configuration")
+                if not quiet:
+                    note("No ivpm.yaml found; using clone-provided "
+                         "configuration")
                 buf = io.StringIO(yaml.dump({"package": default_config}))
                 # is_root stays False: this config is synthesized by the clone
                 # provider, not a file the user can edit, so a deprecation
                 # warning pointing at "<clone-provided-config>" is unactionable.
                 proj_info = IvpmYamlReader().read(
                     buf, "<clone-provided-config>",
-                    cli_overrides=cli_overrides,
-                    persisted_vars=persisted_vars,
+                    cli_overrides=cli,
+                    persisted_vars=persisted,
                     allow_include=False)
 
-        if proj_info is None:
-            # A "bare" workspace (no ivpm.yaml but a discoverable lock) can be
-            # inspected with status/sync, but update needs a manifest. Give a
-            # precise message instead of the generic meta-data error.
-            if from_manifest is None and default_config is None:
-                from .package_lock import find_ivpm_deps_dir
-                if find_ivpm_deps_dir(self.root_dir) is not None:
-                    fatal("This workspace has no ivpm.yaml (it was created by "
-                          "an 'ivpm clone' provider from a source without one). "
-                          "'ivpm update' needs a manifest; re-clone to refresh, "
-                          "or add an ivpm.yaml.")
-            fatal("Failed to locate IVPM meta-data (eg ivpm.yaml)")
+            if proj_info is None:
+                # A "bare" workspace (no ivpm.yaml but a discoverable lock)
+                # can be inspected with status/sync, but update needs a
+                # manifest. Give a precise message instead of the generic
+                # meta-data error.
+                if default_config is None:
+                    from .package_lock import find_ivpm_deps_dir
+                    if find_ivpm_deps_dir(self.root_dir) is not None:
+                        fatal("This workspace has no ivpm.yaml (it was created "
+                              "by an 'ivpm clone' provider from a source "
+                              "without one). 'ivpm update' needs a manifest; "
+                              "re-clone to refresh, or add an ivpm.yaml.")
+                fatal("Failed to locate IVPM meta-data (eg ivpm.yaml)")
+            return proj_info
 
-        # Precedence: --deps-dir (CLI) > manifest deps-dir > "packages"
-        deps_dir_name = deps_dir_override or proj_info.deps_dir
-        deps_dir = os.path.join(self.root_dir, deps_dir_name)
-
-        ivpm_json = {}
-
-        if os.path.isfile(os.path.join(deps_dir, "ivpm.json")):
-            with open(os.path.join(deps_dir, "ivpm.json"), "r") as fp:
-                try:
-                    ivpm_json = json.load(fp)
-                except Exception as e:
-                    warning("failed to read ivpm.json: %s" % str(e))
-
-        # Recover the dep-set(s) recorded by a previous run. "dep-sets" (list)
-        # takes precedence over the legacy single "dep-set" key.
-        persisted_dep_sets = None
-        persisted_from = None
-        if "dep-sets" in ivpm_json.keys():
-            persisted_dep_sets = list(ivpm_json["dep-sets"])
-            persisted_from = "ivpm.json"
-        elif ivpm_json.get("dep-set") is not None:
-            persisted_dep_sets = [ivpm_json["dep-set"]]
-            persisted_from = "ivpm.json"
-
-        if persisted_dep_sets is None:
-            # ivpm.json is regenerated state and can be missing or stale (it is
-            # not written when an update fails partway). The lock is the record
-            # of what the workspace actually contains, so fall back to it --
-            # otherwise an existing workspace silently reverts to the manifest's
-            # default dep-set on the next bare update.
-            persisted_dep_sets = self._load_dep_sets_from_lock(deps_dir)
-            if persisted_dep_sets is not None:
-                persisted_from = "package-lock.json"
-
-        if persisted_dep_sets is not None:
-            if req_dep_sets is None:
-                req_dep_sets = persisted_dep_sets
-                self._dep_sets_origin = (
-                    "the dep-set recorded by a previous update in %s "
-                    "(pass '-d <name> --force' to select a different one, or "
-                    "run 'ivpm destroy' to start from a clean workspace)" %
-                    os.path.join(deps_dir, persisted_from))
-                if announce_recorded:
-                    note("Using dep-set %s, recorded in %s. Selecting a "
-                         "different dep-set requires -d <name> together with "
-                         "--force." % (
-                             ",".join(persisted_dep_sets),
-                             os.path.join(deps_dir, persisted_from)))
-            elif set(req_dep_sets) != set(persisted_dep_sets):
-                # Switching dep-sets re-shapes the workspace, so it is refused
-                # by default. --force is the escape hatch (same role it plays
-                # for the refresh safety errors): the requested set wins and is
-                # persisted, and packages the previous set installed that the
-                # new one does not name are reported as orphans after the lock
-                # is rewritten.
-                if not force:
-                    fatal("Attempting to update with a different dep-set than "
-                          "previously used: requested %s, but %s was installed "
-                          "in %s. Re-run with --force to switch dep-sets, or "
-                          "'ivpm destroy' to start from a clean workspace." % (
-                              ",".join(req_dep_sets),
-                              ",".join(persisted_dep_sets),
-                              deps_dir))
-                note("Switching dep-set %s -> %s (--force)" % (
-                    ",".join(persisted_dep_sets), ",".join(req_dep_sets)))
-
-        return (proj_info, deps_dir, req_dep_sets, source_manifest)
+        return parse
     
     # Static: these depend only on their arguments. 'ivpm install' calls them
     # directly (ProjectOps._getDepSets) to select dep-sets out of each fetched

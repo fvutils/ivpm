@@ -1076,6 +1076,14 @@ Fetch dependencies and initialize environment.
     a later bare ``ivpm update``, ``build``, ``status`` and ``sync`` use it; see
     :ref:`selecting-several-dep-sets`.
 
+``-D VAR=VALUE``
+    Set a variable declared in ``vars:``.  Repeatable.  The value is recorded
+    in the workspace and reused by later updates; see :doc:`variables`.
+
+``-U VAR``
+    Drop the value recorded for ``VAR`` by an earlier update, so it follows
+    ``IVPM_VAR_<VAR>`` or the ``ivpm.yaml`` default again.  Repeatable.
+
 ``-j, --jobs <n>``
     Parallel package fetches (default: CPU count)
 
@@ -1143,7 +1151,9 @@ Fetch dependencies and initialize environment.
     Directory to populate, overriding the manifest's ``deps-dir`` (default:
     ``packages``).  Useful with ``--from`` to place an external manifest's
     resolved workspace under a chosen name without editing the upstream
-    manifest.
+    manifest.  The choice is recorded: a later bare ``ivpm update`` (and
+    ``status``, ``sync``, ``destroy``) finds the existing workspace even when
+    ``ivpm.yaml`` names another deps-dir.
 
 ``--refresh-all``
     Re-fetch all packages regardless of the existing ``package-lock.json``

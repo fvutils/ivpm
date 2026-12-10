@@ -457,6 +457,7 @@ def write_lock(
     source_manifest: Optional[dict] = None,
     install_record: Optional[dict] = None,
     dep_sets: Optional[List[str]] = None,
+    settings: Optional[dict] = None,
 ) -> None:
     """Write ``<deps_dir>/package-lock.json`` atomically.
 
@@ -486,6 +487,10 @@ def write_lock(
     the manifest default.  The lock is the workspace's record of what is
     installed, so it -- not the (regenerable) ``ivpm.json`` -- is the durable
     home for this.  Additive key; ``ivpm_lock_version`` is not bumped.
+
+    *settings* is the rest of the recorded workspace settings (see
+    ``workspace_settings.WorkspaceRecord``), written under ``settings`` for
+    the same reason.  Also additive.
     """
     packages = {}
     ivpm_sources = {}
@@ -547,6 +552,14 @@ def write_lock(
         lock["dep_sets"] = list(dep_sets)
     elif existing_lock.get("dep_sets"):
         lock["dep_sets"] = list(existing_lock["dep_sets"])
+
+    # The recorded workspace settings (vars, their defaults, ...), mirrored
+    # from ivpm.json so they survive a missing or unreadable ivpm.json. Kept
+    # from the previous lock when the caller has none to record.
+    if settings:
+        lock["settings"] = dict(settings)
+    elif existing_lock.get("settings"):
+        lock["settings"] = dict(existing_lock["settings"])
 
     if source_manifest:
         lock["source_manifest"] = source_manifest
@@ -771,6 +784,34 @@ def is_ivpm_deps_dir(path: str) -> bool:
     return True
 
 
+def list_ivpm_deps_dirs(root_dir: str) -> List[str]:
+    """Immediate children of *root_dir* that are IVPM deps-dirs.
+
+    A child qualifies when it contains a ``package-lock.json`` that parses and
+    carries our ``ivpm_lock_version`` (so a Node project's own lock does not).
+    Never fatal and never matches *root_dir* itself: this is the workspace
+    pre-scan, which must see every candidate to decide among them.  Returns
+    the paths sorted by name.
+    """
+    if not os.path.isdir(root_dir):
+        return []
+    candidates = []
+    for name in sorted(os.listdir(root_dir)):
+        child = os.path.join(root_dir, name)
+        if not os.path.isdir(child):
+            continue
+        lock_path = os.path.join(child, "package-lock.json")
+        if not os.path.isfile(lock_path):
+            continue
+        try:
+            read_lock(lock_path)
+        except Exception:
+            # Not a valid/compatible IVPM lock -- skip (e.g. a vendored lock).
+            continue
+        candidates.append(child)
+    return candidates
+
+
 def find_ivpm_deps_dir(root_dir: str) -> Optional[str]:
     """Discover the deps-dir at or under *root_dir* that holds our
     package-lock.json.
@@ -798,20 +839,7 @@ def find_ivpm_deps_dir(root_dir: str) -> Optional[str]:
     if is_ivpm_deps_dir(root_dir):
         return os.path.abspath(root_dir)
 
-    candidates = []
-    for name in sorted(os.listdir(root_dir)):
-        child = os.path.join(root_dir, name)
-        if not os.path.isdir(child):
-            continue
-        lock_path = os.path.join(child, "package-lock.json")
-        if not os.path.isfile(lock_path):
-            continue
-        try:
-            read_lock(lock_path)
-        except Exception:
-            # Not a valid/compatible IVPM lock -- skip (e.g. a vendored lock).
-            continue
-        candidates.append(child)
+    candidates = list_ivpm_deps_dirs(root_dir)
 
     if not candidates:
         return None
